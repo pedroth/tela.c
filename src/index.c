@@ -1150,7 +1150,7 @@ typedef struct {
 } Triangle;
 
 Triangle build_triangle(Vec3 p1, Vec3 p2, Vec3 p3) {
-  Triangle triangle;
+  Triangle triangle = { 0 };
   triangle.positions[0] = p1;
   triangle.positions[1] = p2;
   triangle.positions[2] = p3;
@@ -1159,10 +1159,14 @@ Triangle build_triangle(Vec3 p1, Vec3 p2, Vec3 p3) {
 }
 
 AABB get_bounding_box_triangle(Triangle* triangle) {
+  Vec3 radius = vec3(triangle->radius, triangle->radius, triangle->radius);
   AABB box;
-  AABB b1 = build_aabb(triangle->positions[0], triangle->positions[0]);
-  AABB b2 = build_aabb(triangle->positions[1], triangle->positions[1]);
-  AABB b3 = build_aabb(triangle->positions[2], triangle->positions[2]);
+  AABB b1 = build_aabb(sub_vec3(triangle->positions[0], radius),
+                       add_vec3(triangle->positions[0], radius));
+  AABB b2 = build_aabb(sub_vec3(triangle->positions[1], radius),
+                       add_vec3(triangle->positions[1], radius));
+  AABB b3 = build_aabb(sub_vec3(triangle->positions[2], radius),
+                       add_vec3(triangle->positions[2], radius));
   box = union_aabb(&b1, &b2);
   box = union_aabb(&box, &b3);
   return box;
@@ -1188,51 +1192,78 @@ Vec3 get_bary_coord_triangle(Triangle* triangle, Vec3 p) {
   return vec3(alpha.x, alpha.y, 1 - sum);
 }
 
+Vec3 closest_point_triangle(Triangle* triangle, Vec3 p) {
+  Vec3 u = sub_vec3(triangle->positions[1], triangle->positions[0]);
+  Vec3 v = sub_vec3(triangle->positions[2], triangle->positions[0]);
+  f32 uv = dot_vec3(u, v);
+  f32 det = dot_vec3(u, u) * dot_vec3(v, v) - uv * uv;
+  if (det > 0.0f && isfinite(det)) {
+    Vec3 alpha = get_bary_coord_triangle(triangle, p);
+    if (alpha.x >= 0.0f && alpha.y >= 0.0f && alpha.z >= 0.0f) {
+      return add_vec3(triangle->positions[0],
+                      add_vec3(scale_vec3(u, alpha.x), scale_vec3(v, alpha.y)));
+    }
+  }
+
+  Vec3 closest = triangle->positions[0];
+  f32 min_distance = INFINITY;
+  for (u32 i = 0; i < 3; i++) {
+    Vec3 start = triangle->positions[i];
+    Vec3 edge = sub_vec3(triangle->positions[(i + 1) % 3], start);
+    f32 length_squared = dot_vec3(edge, edge);
+    f32 t = length_squared == 0.0f
+                ? 0.0f
+                : clamp(dot_vec3(edge, sub_vec3(p, start)) / length_squared,
+                        0.0f, 1.0f);
+    Vec3 point = add_vec3(start, scale_vec3(edge, t));
+    Vec3 offset = sub_vec3(p, point);
+    f32 distance = dot_vec3(offset, offset);
+    if (distance < min_distance) {
+      min_distance = distance;
+      closest = point;
+    }
+  }
+  return closest;
+}
+
 f32 distance_to_point_triangle(Triangle* triangle, Vec3 p) {
-  Vec3 alpha = get_bary_coord_triangle(triangle, p);
-  const f32 sum = alpha.x + alpha.y + alpha.z;
+  return length_vec3(sub_vec3(p, closest_point_triangle(triangle, p))) -
+         triangle->radius;
+}
 
-  Vec3 tangents[2] = {
-    sub_vec3(triangle->positions[1], triangle->positions[0]),
-    sub_vec3(triangle->positions[2], triangle->positions[0])
-  };
+static Vec3 face_normal_triangle(Triangle* triangle) {
+  Vec3 u = sub_vec3(triangle->positions[1], triangle->positions[0]);
+  Vec3 v = sub_vec3(triangle->positions[2], triangle->positions[0]);
+  Vec3 normal = cross_vec3(u, v);
+  f32 length = length_vec3(normal);
+  return length > 0.0f ? scale_vec3(normal, 1.0f / length) : vec3(0, 0, 0);
+}
 
-  alpha = vec3(alpha.x / sum, alpha.y / sum, alpha.z / sum);
-  Vec3 point_on_triangle = add_vec3(
-      triangle->positions[0],
-      add_vec3(
-          scale_vec3(tangents[0], alpha.x), scale_vec3(tangents[1], alpha.y)
-      )
-  );
-  return length_vec3(sub_vec3(p, point_on_triangle)) - triangle->radius;
+Vec3 sample_triangle(Triangle* triangle) {
+  Vec3 u = sub_vec3(triangle->positions[1], triangle->positions[0]);
+  Vec3 v = sub_vec3(triangle->positions[2], triangle->positions[0]);
+  return add_vec3(triangle->positions[0],
+                  add_vec3(scale_vec3(u, (f32)random_double()),
+                           scale_vec3(v, (f32)random_double())));
+}
+
+bool is_inside_triangle(Triangle* triangle, Vec3 p) {
+  return dot_vec3(face_normal_triangle(triangle),
+                  sub_vec3(p, triangle->positions[0])) >= 0.0f;
 }
 
 Vec3 normal_to_point_triangle(Triangle* triangle, Vec3 p) {
-  if (triangle->radius == 0.0f) {
-    // Flat triangle: use cross product face normal with proper orientation
-    Vec3 tangents[2] = {
-      sub_vec3(triangle->positions[1], triangle->positions[0]),
-      sub_vec3(triangle->positions[2], triangle->positions[0])
-    };
-    Vec3 normal = cross_vec3(tangents[0], tangents[1]);
-    normal = normalize_vec3(normal);
-    return normal;
-  } else {
-    // Rounded triangle: numerical gradient of distance function
-    f32 epsilon = 1e-6f;
-    f32 f = distance_to_point_triangle(triangle, p);
-    f32 sign = (f > 0) - (f < 0);
-    Vec3 grad = vec3(
-        distance_to_point_triangle(triangle, add_vec3(p, vec3(epsilon, 0, 0))) -
-            f,
-        distance_to_point_triangle(triangle, add_vec3(p, vec3(0, epsilon, 0))) -
-            f,
-        distance_to_point_triangle(triangle, add_vec3(p, vec3(0, 0, epsilon))) -
-            f
-    );
-    grad = normalize_vec3(grad);
-    return scale_vec3(grad, sign);
-  }
+  Vec3 face_normal = face_normal_triangle(triangle);
+  if (triangle->radius == 0.0f)
+    return face_normal;
+  Vec3 offset = sub_vec3(p, closest_point_triangle(triangle, p));
+  f32 length = length_vec3(offset);
+  if (length == 0.0f)
+    return face_normal;
+  /* f32 ray-marched hits land at length ~ radius +- 1e-5; the tolerance must
+   * exceed that noise, otherwise surface normals flip randomly. */
+  bool inside = length < triangle->radius - 1e-4f * fmaxf(1.0f, triangle->radius);
+  return scale_vec3(offset, (inside ? -1.0f : 1.0f) / length);
 }
 
 //========================================================================================
@@ -1345,16 +1376,14 @@ SceneHit intersect_with_ray_triangle(Triangle* triangle, Ray ray) {
     const f32 epsilon = 1e-9;
     const Vec3 v = ray.dir;
     const Vec3 p = sub_vec3(ray.init, triangle->positions[0]);
-    Vec3 tangents[2] = {
-      sub_vec3(triangle->positions[1], triangle->positions[0]),
-      sub_vec3(triangle->positions[2], triangle->positions[0])
-    };
-    Vec3 n = cross_vec3(tangents[0], tangents[1]);
-    n = normalize_vec3(n);
-    const f32 t = -dot_vec3(n, p) / dot_vec3(n, v);
-    if (t < 0)
+    Vec3 n = face_normal_triangle(triangle);
+    f32 denominator = dot_vec3(n, v);
+    if (denominator == 0.0f)
       return hit;
-    const Vec3 x = trace_ray(ray, t - epsilon);
+    const f32 t = -dot_vec3(n, p) / denominator;
+    if (!isfinite(t) || t < 0)
+      return hit;
+    const Vec3 x = trace_ray(ray, t);
     for (u32 i = 0; i < 3; i++) {
       const Vec3 xi = triangle->positions[i];
       const Vec3 u = sub_vec3(x, xi);
@@ -1365,29 +1394,32 @@ SceneHit intersect_with_ray_triangle(Triangle* triangle, Ray ray) {
         return hit;
     }
     hit.hit = true;
-    hit.t = t - epsilon; /* t value offset for ordering (matches JS) */
-    hit.position = x;
+    hit.t = fmaxf(0.0f, t - epsilon);
+    hit.position = trace_ray(ray, hit.t);
     return hit;
   }
-  const u32 max_ite = 20;
-  const f32 epsilon = 1e-3;
-  Vec3 p = ray.init;
-  f32 t = distance_to_point_triangle(triangle, p);
-  f32 minT = t;
+  const u32 max_ite = 256;
+  const f32 epsilon = 1e-5f;
+  f32 speed = length_vec3(ray.dir);
+  if (speed == 0.0f)
+    return hit;
+  f32 t = 0.0f;
+  bool inside = distance_to_point_triangle(triangle, ray.init) < 0.0f;
+  f32 previous_distance = INFINITY;
   for (u32 i = 0; i < max_ite; i++) {
-    p = trace_ray(ray, t);
+    Vec3 p = trace_ray(ray, t);
     const f32 d = distance_to_point_triangle(triangle, p);
-    t += d;
-    if (d < epsilon) {
+    if (fabsf(d) < epsilon) {
       hit.hit = true;
       hit.t = t;
       hit.position = p;
       return hit;
     }
-    if (d > minT) {
+    if (!inside && d > previous_distance) {
       break;
     }
-    minT = d;
+    previous_distance = d;
+    t += fabsf(d) / speed;
   }
   return hit;
 }

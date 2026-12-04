@@ -40,6 +40,11 @@
         "video": "playground/media/debug_distance_to_scene.mp4"
     },
     {
+        "title": "Elements",
+        "thumbnail": "playground/media/elements.png",
+        "video": "playground/media/elements.mp4"
+    },
+    {
         "title": "Glass",
         "thumbnail": "playground/media/glass.png",
         "video": "playground/media/glass.mp4"
