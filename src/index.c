@@ -5119,6 +5119,10 @@ Color trace_ray_scene(Ray ray, RayTraceLambdaInput* input, u32 bounces) {
   f32 attenuation = fabs(dot_vec3(normal, scatter_ray.dir));
   Color final_color = mul_color(albedo, scattered_color);
   final_color = scale_color(final_color, attenuation);
+  // scatter_diffuse samples the hemisphere uniformly (pdf = 1 / 2π) and the
+  // Lambertian BRDF is albedo / π, so the estimator weight is 2 · albedo · cos
+  if (material.scatter == scatter_diffuse)
+    final_color = scale_color(final_color, 2.0f);
   return final_color;
 }
 
