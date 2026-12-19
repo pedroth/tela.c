@@ -10,6 +10,11 @@
         "video": "playground/media/amazing_shader.mp4"
     },
     {
+        "title": "Amazing shader 2",
+        "thumbnail": "playground/media/amazing_shader_2.png",
+        "video": "playground/media/amazing_shader_2.mp4"
+    },
+    {
         "title": "Black hole",
         "thumbnail": "playground/media/black_hole.png",
         "video": "playground/media/black_hole.mp4"
@@ -28,6 +33,16 @@
         "title": "Debug ray marching",
         "thumbnail": "playground/media/debug_ray_marching.png",
         "video": "playground/media/debug_ray_marching.mp4"
+    },
+    {
+        "title": "Debug scene nearest element",
+        "thumbnail": "playground/media/debug_distance_to_scene.png",
+        "video": "playground/media/debug_distance_to_scene.mp4"
+    },
+    {
+        "title": "Elements",
+        "thumbnail": "playground/media/elements.png",
+        "video": "playground/media/elements.mp4"
     },
     {
         "title": "Glass",
@@ -83,6 +98,21 @@
         "title": "Bunny explode",
         "thumbnail": "playground/media/bunny_explode.png",
         "video": "playground/media/bunny_explode.mp4"
+    },
+    {
+        "title": "Flag physics",
+        "thumbnail": "playground/media/flag.png",
+        "video": "playground/media/flag.mp4"
+    },
+    {
+        "title": "Fluid",
+        "thumbnail": "playground/media/fluid.png",
+        "video": "playground/media/fluid.mp4"
+    },
+    {
+        "title": "Fluid 3D",
+        "thumbnail": "playground/media/fluid_3d.png",
+        "video": "playground/media/fluid_3d.mp4"
     },
     {
         "title": "SDF editor",
@@ -153,6 +183,16 @@
         "title": "Wave",
         "thumbnail": "playground/media/wave.png",
         "video": "playground/media/wave.mp4"
+    },
+    {
+        "title": "Walk on spheres",
+        "thumbnail": "playground/media/walk_on_spheres.png",
+        "video": ""
+    },
+    {
+        "title": "Mario physics",
+        "thumbnail": "playground/media/mario_physics.png",
+        "video": "playground/media/mario_physics.mp4"
     },
     {
         "title": "Glass sphere caustics",

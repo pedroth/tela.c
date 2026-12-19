@@ -1150,7 +1150,7 @@ typedef struct {
 } Triangle;
 
 Triangle build_triangle(Vec3 p1, Vec3 p2, Vec3 p3) {
-  Triangle triangle;
+  Triangle triangle = { 0 };
   triangle.positions[0] = p1;
   triangle.positions[1] = p2;
   triangle.positions[2] = p3;
@@ -1159,10 +1159,14 @@ Triangle build_triangle(Vec3 p1, Vec3 p2, Vec3 p3) {
 }
 
 AABB get_bounding_box_triangle(Triangle* triangle) {
+  Vec3 radius = vec3(triangle->radius, triangle->radius, triangle->radius);
   AABB box;
-  AABB b1 = build_aabb(triangle->positions[0], triangle->positions[0]);
-  AABB b2 = build_aabb(triangle->positions[1], triangle->positions[1]);
-  AABB b3 = build_aabb(triangle->positions[2], triangle->positions[2]);
+  AABB b1 = build_aabb(sub_vec3(triangle->positions[0], radius),
+                       add_vec3(triangle->positions[0], radius));
+  AABB b2 = build_aabb(sub_vec3(triangle->positions[1], radius),
+                       add_vec3(triangle->positions[1], radius));
+  AABB b3 = build_aabb(sub_vec3(triangle->positions[2], radius),
+                       add_vec3(triangle->positions[2], radius));
   box = union_aabb(&b1, &b2);
   box = union_aabb(&box, &b3);
   return box;
@@ -1188,51 +1192,78 @@ Vec3 get_bary_coord_triangle(Triangle* triangle, Vec3 p) {
   return vec3(alpha.x, alpha.y, 1 - sum);
 }
 
+Vec3 closest_point_triangle(Triangle* triangle, Vec3 p) {
+  Vec3 u = sub_vec3(triangle->positions[1], triangle->positions[0]);
+  Vec3 v = sub_vec3(triangle->positions[2], triangle->positions[0]);
+  f32 uv = dot_vec3(u, v);
+  f32 det = dot_vec3(u, u) * dot_vec3(v, v) - uv * uv;
+  if (det > 0.0f && isfinite(det)) {
+    Vec3 alpha = get_bary_coord_triangle(triangle, p);
+    if (alpha.x >= 0.0f && alpha.y >= 0.0f && alpha.z >= 0.0f) {
+      return add_vec3(triangle->positions[0],
+                      add_vec3(scale_vec3(u, alpha.x), scale_vec3(v, alpha.y)));
+    }
+  }
+
+  Vec3 closest = triangle->positions[0];
+  f32 min_distance = INFINITY;
+  for (u32 i = 0; i < 3; i++) {
+    Vec3 start = triangle->positions[i];
+    Vec3 edge = sub_vec3(triangle->positions[(i + 1) % 3], start);
+    f32 length_squared = dot_vec3(edge, edge);
+    f32 t = length_squared == 0.0f
+                ? 0.0f
+                : clamp(dot_vec3(edge, sub_vec3(p, start)) / length_squared,
+                        0.0f, 1.0f);
+    Vec3 point = add_vec3(start, scale_vec3(edge, t));
+    Vec3 offset = sub_vec3(p, point);
+    f32 distance = dot_vec3(offset, offset);
+    if (distance < min_distance) {
+      min_distance = distance;
+      closest = point;
+    }
+  }
+  return closest;
+}
+
 f32 distance_to_point_triangle(Triangle* triangle, Vec3 p) {
-  Vec3 alpha = get_bary_coord_triangle(triangle, p);
-  const f32 sum = alpha.x + alpha.y + alpha.z;
+  return length_vec3(sub_vec3(p, closest_point_triangle(triangle, p))) -
+         triangle->radius;
+}
 
-  Vec3 tangents[2] = {
-    sub_vec3(triangle->positions[1], triangle->positions[0]),
-    sub_vec3(triangle->positions[2], triangle->positions[0])
-  };
+static Vec3 face_normal_triangle(Triangle* triangle) {
+  Vec3 u = sub_vec3(triangle->positions[1], triangle->positions[0]);
+  Vec3 v = sub_vec3(triangle->positions[2], triangle->positions[0]);
+  Vec3 normal = cross_vec3(u, v);
+  f32 length = length_vec3(normal);
+  return length > 0.0f ? scale_vec3(normal, 1.0f / length) : vec3(0, 0, 0);
+}
 
-  alpha = vec3(alpha.x / sum, alpha.y / sum, alpha.z / sum);
-  Vec3 point_on_triangle = add_vec3(
-      triangle->positions[0],
-      add_vec3(
-          scale_vec3(tangents[0], alpha.x), scale_vec3(tangents[1], alpha.y)
-      )
-  );
-  return length_vec3(sub_vec3(p, point_on_triangle)) - triangle->radius;
+Vec3 sample_triangle(Triangle* triangle) {
+  Vec3 u = sub_vec3(triangle->positions[1], triangle->positions[0]);
+  Vec3 v = sub_vec3(triangle->positions[2], triangle->positions[0]);
+  return add_vec3(triangle->positions[0],
+                  add_vec3(scale_vec3(u, (f32)random_double()),
+                           scale_vec3(v, (f32)random_double())));
+}
+
+bool is_inside_triangle(Triangle* triangle, Vec3 p) {
+  return dot_vec3(face_normal_triangle(triangle),
+                  sub_vec3(p, triangle->positions[0])) >= 0.0f;
 }
 
 Vec3 normal_to_point_triangle(Triangle* triangle, Vec3 p) {
-  if (triangle->radius == 0.0f) {
-    // Flat triangle: use cross product face normal with proper orientation
-    Vec3 tangents[2] = {
-      sub_vec3(triangle->positions[1], triangle->positions[0]),
-      sub_vec3(triangle->positions[2], triangle->positions[0])
-    };
-    Vec3 normal = cross_vec3(tangents[0], tangents[1]);
-    normal = normalize_vec3(normal);
-    return normal;
-  } else {
-    // Rounded triangle: numerical gradient of distance function
-    f32 epsilon = 1e-6f;
-    f32 f = distance_to_point_triangle(triangle, p);
-    f32 sign = (f > 0) - (f < 0);
-    Vec3 grad = vec3(
-        distance_to_point_triangle(triangle, add_vec3(p, vec3(epsilon, 0, 0))) -
-            f,
-        distance_to_point_triangle(triangle, add_vec3(p, vec3(0, epsilon, 0))) -
-            f,
-        distance_to_point_triangle(triangle, add_vec3(p, vec3(0, 0, epsilon))) -
-            f
-    );
-    grad = normalize_vec3(grad);
-    return scale_vec3(grad, sign);
-  }
+  Vec3 face_normal = face_normal_triangle(triangle);
+  if (triangle->radius == 0.0f)
+    return face_normal;
+  Vec3 offset = sub_vec3(p, closest_point_triangle(triangle, p));
+  f32 length = length_vec3(offset);
+  if (length == 0.0f)
+    return face_normal;
+  /* f32 ray-marched hits land at length ~ radius +- 1e-5; the tolerance must
+   * exceed that noise, otherwise surface normals flip randomly. */
+  bool inside = length < triangle->radius - 1e-4f * fmaxf(1.0f, triangle->radius);
+  return scale_vec3(offset, (inside ? -1.0f : 1.0f) / length);
 }
 
 //========================================================================================
@@ -1345,16 +1376,14 @@ SceneHit intersect_with_ray_triangle(Triangle* triangle, Ray ray) {
     const f32 epsilon = 1e-9;
     const Vec3 v = ray.dir;
     const Vec3 p = sub_vec3(ray.init, triangle->positions[0]);
-    Vec3 tangents[2] = {
-      sub_vec3(triangle->positions[1], triangle->positions[0]),
-      sub_vec3(triangle->positions[2], triangle->positions[0])
-    };
-    Vec3 n = cross_vec3(tangents[0], tangents[1]);
-    n = normalize_vec3(n);
-    const f32 t = -dot_vec3(n, p) / dot_vec3(n, v);
-    if (t < 0)
+    Vec3 n = face_normal_triangle(triangle);
+    f32 denominator = dot_vec3(n, v);
+    if (denominator == 0.0f)
       return hit;
-    const Vec3 x = trace_ray(ray, t - epsilon);
+    const f32 t = -dot_vec3(n, p) / denominator;
+    if (!isfinite(t) || t < 0)
+      return hit;
+    const Vec3 x = trace_ray(ray, t);
     for (u32 i = 0; i < 3; i++) {
       const Vec3 xi = triangle->positions[i];
       const Vec3 u = sub_vec3(x, xi);
@@ -1365,29 +1394,32 @@ SceneHit intersect_with_ray_triangle(Triangle* triangle, Ray ray) {
         return hit;
     }
     hit.hit = true;
-    hit.t = t - epsilon; /* t value offset for ordering (matches JS) */
-    hit.position = x;
+    hit.t = fmaxf(0.0f, t - epsilon);
+    hit.position = trace_ray(ray, hit.t);
     return hit;
   }
-  const u32 max_ite = 20;
-  const f32 epsilon = 1e-3;
-  Vec3 p = ray.init;
-  f32 t = distance_to_point_triangle(triangle, p);
-  f32 minT = t;
+  const u32 max_ite = 256;
+  const f32 epsilon = 1e-5f;
+  f32 speed = length_vec3(ray.dir);
+  if (speed == 0.0f)
+    return hit;
+  f32 t = 0.0f;
+  bool inside = distance_to_point_triangle(triangle, ray.init) < 0.0f;
+  f32 previous_distance = INFINITY;
   for (u32 i = 0; i < max_ite; i++) {
-    p = trace_ray(ray, t);
+    Vec3 p = trace_ray(ray, t);
     const f32 d = distance_to_point_triangle(triangle, p);
-    t += d;
-    if (d < epsilon) {
+    if (fabsf(d) < epsilon) {
       hit.hit = true;
       hit.t = t;
       hit.position = p;
       return hit;
     }
-    if (d > minT) {
+    if (!inside && d > previous_distance) {
       break;
     }
-    minT = d;
+    previous_distance = d;
+    t += fabsf(d) / speed;
   }
   return hit;
 }
@@ -1620,6 +1652,7 @@ typedef struct {
   f32 (*distance_on_ray)(Scene* self, Ray ray, f32 (*my_min)(f32, f32));
   void (*debug)(Scene* self, void* props);
   Array* (*get_elems)(Scene* self);
+  SceneElem* (*get_elem_near)(Scene* self, Vec3 point);
   void (*free_scene)(Scene* self);
   Scene* (*rebuild_scene)(Scene* self);
 } SceneVTable;
@@ -1666,6 +1699,10 @@ static inline void debug_scene(Scene* s, void* props) {
 }
 static inline Array* get_scene_elems_scene(Scene* s) {
   return s->vtable->get_elems(s);
+}
+/* Port of tela.js getElementsNear(p): returns the scene's approximate nearest element. */
+static inline SceneElem* get_elem_near_scene(Scene* s, Vec3 point) {
+  return s->vtable->get_elem_near(s, point);
 }
 static inline void free_scene(Scene* s) {
   s->vtable->free_scene(s);
@@ -1877,6 +1914,21 @@ static f32 _naive_distance_to_point(
 ) {
   return distance_to_point_naive_scene((NaiveScene*)self->data, point, my_min);
 }
+/* Port of JS NaiveScene.getElementsNear: exhaustive argmin over all elements. */
+static SceneElem* _naive_get_elem_near(Scene* self, Vec3 point) {
+  NaiveScene* ns = (NaiveScene*)self->data;
+  SceneElem* nearest = NULL;
+  f32 best_dist = INFINITY;
+  for (u32 i = 0; i < ns->elems.length; i++) {
+    SceneElem* elem = (SceneElem*)get_array_element(&ns->elems, i);
+    f32 d = distance_to_point_scene_elem(elem, point);
+    if (d < best_dist) {
+      best_dist = d;
+      nearest = elem;
+    }
+  }
+  return nearest;
+}
 static f32 _naive_distance_on_ray(
     Scene* self, Ray ray, f32 (*my_min)(f32, f32)
 ) {
@@ -1913,6 +1965,7 @@ static const SceneVTable NAIVE_SCENE_VTABLE = {
   .distance_on_ray = _naive_distance_on_ray,
   .debug = _naive_debug,
   .get_elems = _naive_get_elems,
+  .get_elem_near = _naive_get_elem_near,
   .free_scene = _naive_free_scene,
   .rebuild_scene = _naive_rebuild_scene
 };
@@ -2164,8 +2217,10 @@ static void add_scene_elem_node_k_scene(
 /**
  * Intersect ray with all primitives in a leaf node.
  */
-static SceneHit leaf_intersect_node_k_scene(NodeKScene* node, Ray ray) {
-  SceneHit closest = { .hit = false, .t = INFINITY };
+static SceneHit leaf_intersect_node_k_scene(
+    NodeKScene* node, Ray ray, f32 max_t
+) {
+  SceneHit closest = { .hit = false, .t = max_t };
 
   if (node->elems.data) {
     for (u32 i = 0; i < node->elems.length; i++) {
@@ -2175,45 +2230,45 @@ static SceneHit leaf_intersect_node_k_scene(NodeKScene* node, Ray ray) {
         closest = hit;
     }
   }
+  if (!closest.hit)
+    closest.t = INFINITY;
   return closest;
 }
 
 /**
  * Intersect ray with the BVH (port of JS Node.interceptWithRay).
- * Traverses near child first, skips far child when possible.
+ * Traverses near child first and prunes any branch whose box entry is beyond
+ * max_t, the closest hit found so far.
  */
-static SceneHit intersect_node_k_scene(NodeKScene* node, Ray ray) {
+static SceneHit intersect_node_k_scene(NodeKScene* node, Ray ray, f32 max_t) {
+  const SceneHit miss = { .hit = false, .t = INFINITY };
   if (!node)
-    return (SceneHit){ .hit = false, .t = INFINITY };
+    return miss;
 
   if (node->is_leaf) {
-    return leaf_intersect_node_k_scene(node, ray);
+    return leaf_intersect_node_k_scene(node, ray, max_t);
   }
 
   SceneHit left_box_hit = intersect_with_ray_aabb(ray, &node->left->box);
   SceneHit right_box_hit = intersect_with_ray_aabb(ray, &node->right->box);
+  f32 left_t = left_box_hit.hit ? left_box_hit.t : INFINITY;
+  f32 right_t = right_box_hit.hit ? right_box_hit.t : INFINITY;
 
-  if (!left_box_hit.hit && !right_box_hit.hit)
-    return (SceneHit){ .hit = false, .t = INFINITY };
+  // reject branches that start after the best hit found so far
+  if (left_t >= max_t && right_t >= max_t)
+    return miss;
 
-  NodeKScene* first =
-      (left_box_hit.t <= right_box_hit.t) ? node->left : node->right;
-  NodeKScene* second =
-      (left_box_hit.t > right_box_hit.t) ? node->left : node->right;
-  f32 second_t = fmaxf(left_box_hit.t, right_box_hit.t);
+  NodeKScene* first = (left_t <= right_t) ? node->left : node->right;
+  NodeKScene* second = (left_t > right_t) ? node->left : node->right;
+  f32 second_t = fmaxf(left_t, right_t);
 
-  SceneHit first_hit = intersect_node_k_scene(first, ray);
-
-  // If first hit is closer than the second AABB entry, skip second
-  if (first_hit.hit && first_hit.t < second_t)
+  SceneHit first_hit = intersect_node_k_scene(first, ray, max_t);
+  f32 best_t = first_hit.hit ? first_hit.t : max_t;
+  if (best_t <= second_t)
     return first_hit;
 
-  SceneHit second_hit = intersect_node_k_scene(second, ray);
-
-  if (second_hit.hit && second_hit.t < (first_hit.hit ? first_hit.t : INFINITY))
-    return second_hit;
-
-  return first_hit;
+  SceneHit second_hit = intersect_node_k_scene(second, ray, best_t);
+  return second_hit.hit ? second_hit : first_hit;
 }
 
 static f32 distance_from_leaf_elems_node_k_scene(
@@ -2280,6 +2335,42 @@ static f32 distance_to_point_node_k_scene(NodeKScene* node, Vec3 point) {
   if (!elem)
     return INFINITY;
   return distance_to_point_scene_elem(elem, point);
+}
+
+/**
+ * Branch-and-bound nearest-element search (port of JS Node.getNearest).
+ * Box distance is a lower bound of the distance to any element inside it,
+ * so subtrees farther than the best element found so far are skipped.
+ */
+static void get_nearest_node_k_scene(
+    NodeKScene* node, Vec3 point, SceneElem** best, f32* best_d
+) {
+  if (node->is_leaf) {
+    for (u32 i = 0; i < node->elems.length; i++) {
+      SceneElem* elem = (SceneElem*)get_array_element(&node->elems, i);
+      f32 d = distance_to_point_scene_elem(elem, point);
+      if (d < *best_d) {
+        *best_d = d;
+        *best = elem;
+      }
+    }
+    return;
+  }
+  f32 left_bound = distance_aabb(&node->left->box, point);
+  f32 right_bound = distance_aabb(&node->right->box, point);
+  NodeKScene* first = left_bound <= right_bound ? node->left : node->right;
+  NodeKScene* second = left_bound <= right_bound ? node->right : node->left;
+  if (fminf(left_bound, right_bound) < *best_d)
+    get_nearest_node_k_scene(first, point, best, best_d);
+  if (fmaxf(left_bound, right_bound) < *best_d)
+    get_nearest_node_k_scene(second, point, best, best_d);
+}
+
+static SceneElem* get_elem_near_kscene_search(NodeKScene* root, Vec3 point) {
+  SceneElem* best = NULL;
+  f32 best_d = INFINITY;
+  get_nearest_node_k_scene(root, point, &best, &best_d);
+  return best;
 }
 
 static f32 distance_on_ray_node_k_scene(
@@ -2382,9 +2473,26 @@ static void clear_scene_elems_kscene(KScene* ks) {
 static SceneHit intersect_kscene(KScene* ks, Ray ray) {
   if (!ks->root)
     return (SceneHit){ .hit = false, .t = INFINITY };
-  return intersect_node_k_scene(ks->root, ray);
+  return intersect_node_k_scene(ks->root, ray, INFINITY);
 }
 
+/**
+ * Port of JS KScene.getElementsNear(p).
+ */
+static SceneElem* get_elem_near_kscene(KScene* ks, Vec3 point) {
+  if (!ks->root)
+    return NULL;
+  if (ks->root->is_leaf)
+    return get_elem_near_node_k_scene(ks->root, point);
+  return get_elem_near_kscene_search(ks->root, point);
+}
+
+/**
+ * Port of JS KScene.distanceToPoint(p, combineLeafs): when the root hasn't
+ * split, combine leaf distances directly; otherwise delegate to the
+ * branch-and-bound getElementsNear(p) search (combineLeafs is unused in that case,
+ * matching tela.js).
+ */
 static f32 distance_to_point_kscene(
     KScene* ks, Vec3 point, f32 (*my_min)(f32, f32)
 ) {
@@ -2392,7 +2500,10 @@ static f32 distance_to_point_kscene(
     return INFINITY;
   if (ks->root->is_leaf)
     return distance_from_leaf_elems_node_k_scene(ks->root, point, my_min);
-  return distance_to_point_node_k_scene(ks->root, point);
+  SceneElem* elem = get_elem_near_kscene(ks, point);
+  if (!elem)
+    return INFINITY;
+  return distance_to_point_scene_elem(elem, point);
 }
 
 static Vec3 normal_to_point_kscene(
@@ -2671,6 +2782,9 @@ static f32 _kscene_distance_on_ray(
 static Array* _kscene_get_elems(Scene* self) {
   return get_scene_elems_kscene((KScene*)self->data);
 }
+static SceneElem* _kscene_get_elem_near(Scene* self, Vec3 point) {
+  return get_elem_near_kscene((KScene*)self->data, point);
+}
 static void _kscene_free_scene(Scene* self) {
   KScene* ks = (KScene*)self->data;
   free_kscene(ks);
@@ -2695,6 +2809,7 @@ static const SceneVTable KSCENE_VTABLE = {
   .distance_on_ray = _kscene_distance_on_ray,
   .debug = _kscene_debug,
   .get_elems = _kscene_get_elems,
+  .get_elem_near = _kscene_get_elem_near,
   .free_scene = _kscene_free_scene,
   .rebuild_scene = _kscene_rebuild_scene,
 };
@@ -3594,6 +3709,7 @@ struct Window {
   SDL_Renderer* renderer;
   SDL_Texture* texture;
   u32* pixels;
+  Tela* active_tela;
   void (*on_close_callback)(Window* window, void* context);
   void* on_close_context;
 
@@ -3623,10 +3739,17 @@ struct Window {
 static inline void transform_mouse_coordinates(
     Window* window, i32 x, i32 y, i32 out[2]
 ) {
-  i32 transformed_x = x;
-  i32 transformed_y = window->height - 1 - y;
-  out[0] = transformed_x;
-  out[1] = transformed_y;
+  i32 canvas_w = (window && window->active_tela) ? (i32)window->active_tela->width : window->width;
+  i32 canvas_h = (window && window->active_tela) ? (i32)window->active_tela->height : window->height;
+
+  i32 win_w = (window && window->width > 0) ? window->width : 1;
+  i32 win_h = (window && window->height > 0) ? window->height : 1;
+
+  i32 scaled_x = (i32)((f32)x * (f32)canvas_w / (f32)win_w);
+  i32 scaled_y = (i32)((f32)y * (f32)canvas_h / (f32)win_h);
+
+  out[0] = scaled_x;
+  out[1] = canvas_h - 1 - scaled_y;
 }
 
 static inline void resize_window(Window* window, i32 new_width, i32 new_height) {
@@ -3751,6 +3874,7 @@ static inline Window* new_window(i32 width, i32 height, const char* title) {
   window->height = height;
   window->title = (char*)malloc(strlen(title) + 1);
   window->pixels = (u32*)malloc(width * height * sizeof(u32));
+  window->active_tela = NULL;
   strcpy(window->title, title);
 
   // Initialize callbacks to NULL
@@ -3809,6 +3933,8 @@ static inline Window* paint_window(Window* window, Tela* tela) {
   if (!window || !window->sdl_window || !tela || !tela->image) {
     return window;
   }
+
+  window->active_tela = tela;
 
   process_window_events(window);
 
@@ -4827,7 +4953,7 @@ typedef struct {
 
 typedef struct {
   u32 samples_per_pixel;
-  u32 bounces;
+  i32 bounces;
   f32 variance;
   f32 gamma;
   bool bilinear_texture;
@@ -5058,8 +5184,8 @@ Color render_miss_scene(Ray ray, void* context) {
     return lerp_color(sky_color, COLOR_BLACK, 0.5f);  // in shadow
   }
 
-  // 1. Clamp to 0 so we don't get artifacts behind the camera
-  f32 dot = fmaxf(0, dot_vec3(directional_light->direction, ray.dir));
+  // Keep the sun interpolation bounded even for non-unit ray directions.
+  f32 dot = clamp(dot_vec3(directional_light->direction, ray.dir), 0.0f, 1.0f);
 
   // 2. Use a high exponent for the sharp sun disk
   // At dot = 0, sunIntensity is 0. No "if" needed.
@@ -5070,14 +5196,14 @@ Color render_miss_scene(Ray ray, void* context) {
   return lerp_color(sky_color, COLOR_WHITE, sun_intensity);
 }
 
-Color trace_ray_scene(Ray ray, RayTraceLambdaInput* input, u32 bounces) {
+Color trace_ray_scene(Ray ray, RayTraceLambdaInput* input, i32 bounces) {
   Scene* scene = input->scene;
   RaytraceParams* params = input->params;
   Color (*render_background)(Ray, void*) = params->render_background;
   void* render_background_context = params->render_background_context;
   bool bilinear_texture = params->bilinear_texture;
 
-  if (bounces == 0) {
+  if (bounces < 0) {
     return render_miss_scene(ray, input);
   }
 
@@ -5130,7 +5256,7 @@ Color ray_trace_lambda(Ray ray, void* context) {
   RayTraceLambdaInput* ray_trace_inputs = (RayTraceLambdaInput*)context;
   RaytraceParams* params = ray_trace_inputs->params;
   u32 samples = params->samples_per_pixel;
-  u32 bounces = params->bounces;
+  i32 bounces = params->bounces;
   f32 variance = params->variance;
   f32 gamma = params->gamma;
   bool bilinear_texture = params->bilinear_texture;

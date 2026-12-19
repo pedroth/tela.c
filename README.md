@@ -1,6 +1,6 @@
 # tela.c
 
-`tela.c` is a `C` port of _pedroth's `tela.js`_, a software-only graphic library from scratch, with reference implementation of computer graphics algorithms.
+`tela.c` is a `C` port of _pedroth's [tela.js](https://github.com/pedroth/tela.js)_, a software-only graphic library from scratch, with reference implementation of computer graphics algorithms.
 
 ![](/tela.png)
 

@@ -6,9 +6,6 @@
 
 #include "../src/index.c"
 
-#ifndef M_PI
-#define M_PI 3.14159265358979323846
-#endif
 
  /* =============================================================================
   * Constants
@@ -95,8 +92,8 @@ static void on_mouse_move(Window* window, i32 x, i32 y, void* ctx) {
     Vec2 delta = sub_vec2(new_pos, g_mouse_pos);
 
     Vec3 orbit = get_camera_orbit(app->camera);
-    f32 theta_delta = -2.0f * M_PI * (delta.x / WIDTH);
-    f32 phi_delta = -2.0f * M_PI * (delta.y / HEIGHT);
+    f32 theta_delta = -2.0f * PI * (delta.x / WIDTH);
+    f32 phi_delta = -2.0f * PI * (delta.y / HEIGHT);
 
     set_orbit_camera(
         app->camera, orbit.x, orbit.y + theta_delta, orbit.z + phi_delta
