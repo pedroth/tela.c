@@ -2217,8 +2217,10 @@ static void add_scene_elem_node_k_scene(
 /**
  * Intersect ray with all primitives in a leaf node.
  */
-static SceneHit leaf_intersect_node_k_scene(NodeKScene* node, Ray ray) {
-  SceneHit closest = { .hit = false, .t = INFINITY };
+static SceneHit leaf_intersect_node_k_scene(
+    NodeKScene* node, Ray ray, f32 max_t
+) {
+  SceneHit closest = { .hit = false, .t = max_t };
 
   if (node->elems.data) {
     for (u32 i = 0; i < node->elems.length; i++) {
@@ -2228,45 +2230,45 @@ static SceneHit leaf_intersect_node_k_scene(NodeKScene* node, Ray ray) {
         closest = hit;
     }
   }
+  if (!closest.hit)
+    closest.t = INFINITY;
   return closest;
 }
 
 /**
  * Intersect ray with the BVH (port of JS Node.interceptWithRay).
- * Traverses near child first, skips far child when possible.
+ * Traverses near child first and prunes any branch whose box entry is beyond
+ * max_t, the closest hit found so far.
  */
-static SceneHit intersect_node_k_scene(NodeKScene* node, Ray ray) {
+static SceneHit intersect_node_k_scene(NodeKScene* node, Ray ray, f32 max_t) {
+  const SceneHit miss = { .hit = false, .t = INFINITY };
   if (!node)
-    return (SceneHit){ .hit = false, .t = INFINITY };
+    return miss;
 
   if (node->is_leaf) {
-    return leaf_intersect_node_k_scene(node, ray);
+    return leaf_intersect_node_k_scene(node, ray, max_t);
   }
 
   SceneHit left_box_hit = intersect_with_ray_aabb(ray, &node->left->box);
   SceneHit right_box_hit = intersect_with_ray_aabb(ray, &node->right->box);
+  f32 left_t = left_box_hit.hit ? left_box_hit.t : INFINITY;
+  f32 right_t = right_box_hit.hit ? right_box_hit.t : INFINITY;
 
-  if (!left_box_hit.hit && !right_box_hit.hit)
-    return (SceneHit){ .hit = false, .t = INFINITY };
+  // reject branches that start after the best hit found so far
+  if (left_t >= max_t && right_t >= max_t)
+    return miss;
 
-  NodeKScene* first =
-      (left_box_hit.t <= right_box_hit.t) ? node->left : node->right;
-  NodeKScene* second =
-      (left_box_hit.t > right_box_hit.t) ? node->left : node->right;
-  f32 second_t = fmaxf(left_box_hit.t, right_box_hit.t);
+  NodeKScene* first = (left_t <= right_t) ? node->left : node->right;
+  NodeKScene* second = (left_t > right_t) ? node->left : node->right;
+  f32 second_t = fmaxf(left_t, right_t);
 
-  SceneHit first_hit = intersect_node_k_scene(first, ray);
-
-  // If first hit is closer than the second AABB entry, skip second
-  if (first_hit.hit && first_hit.t < second_t)
+  SceneHit first_hit = intersect_node_k_scene(first, ray, max_t);
+  f32 best_t = first_hit.hit ? first_hit.t : max_t;
+  if (best_t <= second_t)
     return first_hit;
 
-  SceneHit second_hit = intersect_node_k_scene(second, ray);
-
-  if (second_hit.hit && second_hit.t < (first_hit.hit ? first_hit.t : INFINITY))
-    return second_hit;
-
-  return first_hit;
+  SceneHit second_hit = intersect_node_k_scene(second, ray, best_t);
+  return second_hit.hit ? second_hit : first_hit;
 }
 
 static f32 distance_from_leaf_elems_node_k_scene(
@@ -2336,87 +2338,39 @@ static f32 distance_to_point_node_k_scene(NodeKScene* node, Vec3 point) {
 }
 
 /**
- * Queue entry for the KScene best-first nearest-element search.
- * Either a pending subtree (node set) or a single resolved element (elem set).
+ * Branch-and-bound nearest-element search (port of JS Node.getNearest).
+ * Box distance is a lower bound of the distance to any element inside it,
+ * so subtrees farther than the best element found so far are skipped.
  */
-typedef struct {
-  NodeKScene* node;
-  SceneElem* elem;
-  f32 distance;
-} KSceneNearEntry;
-
-static f32 _kscene_near_entry_comparator(void* a, void* b, void* ctx) {
-  (void)ctx;
-  return ((KSceneNearEntry*)a)->distance - ((KSceneNearEntry*)b)->distance;
-}
-
-static KSceneNearEntry* _new_kscene_near_node_entry(NodeKScene* node, Vec3 point) {
-  KSceneNearEntry* entry = (KSceneNearEntry*)malloc(sizeof(KSceneNearEntry));
-  entry->node = node;
-  entry->elem = NULL;
-  entry->distance = distance_aabb(&node->box, point);
-  return entry;
-}
-
-static KSceneNearEntry* _new_kscene_near_elem_entry(SceneElem* elem, Vec3 point) {
-  KSceneNearEntry* entry = (KSceneNearEntry*)malloc(sizeof(KSceneNearEntry));
-  AABB box = get_bounding_box_scene_elem(elem);
-  entry->node = NULL;
-  entry->elem = elem;
-  entry->distance = distance_aabb(&box, point);
-  return entry;
-}
-
-/**
- * Best-first nearest-element search over the KScene BVH.
- * Port of JS KScene.getElementsNear's internal-node branch (uses a priority
- * queue over box.distanceToPoint lower bounds, unlike Node.getElementsNear's
- * unbacktracked greedy descent).
- */
-static SceneElem* get_elem_near_kscene_search(NodeKScene* root, Vec3 point) {
-  if (!root->left || !root->right)
-    return NULL;
-
-  PQueue pq;
-  pq.data = new_array(16, sizeof(void*));
-  pq.comparator_function = _kscene_near_entry_comparator;
-  pq.priority_ctx = NULL;
-
-  push_pqueue(&pq, _new_kscene_near_node_entry(root->left, point));
-  push_pqueue(&pq, _new_kscene_near_node_entry(root->right, point));
-
-  SceneElem* result = NULL;
-  while (length_pqueue(&pq) > 0) {
-    KSceneNearEntry* entry = (KSceneNearEntry*)pop_pqueue(&pq);
-
-    if (entry->elem) {
-      result = entry->elem;
-      free(entry);
-      break;
-    }
-
-    NodeKScene* node = entry->node;
-    free(entry);
-
-    if (node->is_leaf) {
-      for (u32 i = 0; i < node->elems.length; i++) {
-        SceneElem* elem = (SceneElem*)get_array_element(&node->elems, i);
-        push_pqueue(&pq, _new_kscene_near_elem_entry(elem, point));
+static void get_nearest_node_k_scene(
+    NodeKScene* node, Vec3 point, SceneElem** best, f32* best_d
+) {
+  if (node->is_leaf) {
+    for (u32 i = 0; i < node->elems.length; i++) {
+      SceneElem* elem = (SceneElem*)get_array_element(&node->elems, i);
+      f32 d = distance_to_point_scene_elem(elem, point);
+      if (d < *best_d) {
+        *best_d = d;
+        *best = elem;
       }
-    } else {
-      if (node->left)
-        push_pqueue(&pq, _new_kscene_near_node_entry(node->left, point));
-      if (node->right)
-        push_pqueue(&pq, _new_kscene_near_node_entry(node->right, point));
     }
+    return;
   }
+  f32 left_bound = distance_aabb(&node->left->box, point);
+  f32 right_bound = distance_aabb(&node->right->box, point);
+  NodeKScene* first = left_bound <= right_bound ? node->left : node->right;
+  NodeKScene* second = left_bound <= right_bound ? node->right : node->left;
+  if (fminf(left_bound, right_bound) < *best_d)
+    get_nearest_node_k_scene(first, point, best, best_d);
+  if (fmaxf(left_bound, right_bound) < *best_d)
+    get_nearest_node_k_scene(second, point, best, best_d);
+}
 
-  while (length_pqueue(&pq) > 0) {
-    free(pop_pqueue(&pq));
-  }
-  free_array(&pq.data);
-
-  return result;
+static SceneElem* get_elem_near_kscene_search(NodeKScene* root, Vec3 point) {
+  SceneElem* best = NULL;
+  f32 best_d = INFINITY;
+  get_nearest_node_k_scene(root, point, &best, &best_d);
+  return best;
 }
 
 static f32 distance_on_ray_node_k_scene(
@@ -2519,7 +2473,7 @@ static void clear_scene_elems_kscene(KScene* ks) {
 static SceneHit intersect_kscene(KScene* ks, Ray ray) {
   if (!ks->root)
     return (SceneHit){ .hit = false, .t = INFINITY };
-  return intersect_node_k_scene(ks->root, ray);
+  return intersect_node_k_scene(ks->root, ray, INFINITY);
 }
 
 /**
@@ -2536,7 +2490,7 @@ static SceneElem* get_elem_near_kscene(KScene* ks, Vec3 point) {
 /**
  * Port of JS KScene.distanceToPoint(p, combineLeafs): when the root hasn't
  * split, combine leaf distances directly; otherwise delegate to the
- * best-first getElementsNear(p) search (combineLeafs is unused in that case,
+ * branch-and-bound getElementsNear(p) search (combineLeafs is unused in that case,
  * matching tela.js).
  */
 static f32 distance_to_point_kscene(
